@@ -187,6 +187,17 @@ schedule.
 buy-and-hold plus a 20/50 EMA-crossover benchmark after fees. A strategy
 that fails to beat naive alternatives is reported as failing — loudly.
 
+## Backend operations
+
+Set secrets only in environment variables (or a local `.env`, which never overrides real env vars):
+
+```bash
+python -m aetherbot.main status --config config/config.example.yaml
+python -m aetherbot.main risk-scan --path aetherbot
+```
+
+`status` prints a machine-readable JSON snapshot (with `--json-out FILE` to save it). `risk-scan` flags risky patterns (eval/exec/shell=True/os.system/pickle/unsafe YAML/TLS-off/hardcoded secrets) and never auto-fixes. The FastAPI dashboard exposes `GET /healthz` and remains bound to `127.0.0.1` by default.
+
 ## Tests
 
 ```bash

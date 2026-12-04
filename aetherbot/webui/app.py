@@ -14,6 +14,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse, JSONResponse
 
 from ..config import load_config
+from ..hardening import redact, utc_now
 
 
 def create_app(config_path: str = "config/config.example.yaml") -> FastAPI:
@@ -22,6 +23,10 @@ def create_app(config_path: str = "config/config.example.yaml") -> FastAPI:
                   description="Read-only dashboard. No trade controls "
                               "here by design.")
     db_file = cfg.persistence.db_url.replace("sqlite:///", "")
+
+    @app.get("/healthz", response_class=JSONResponse)
+    def healthz():
+        return {"ok": True, "service": "aetherbot-webui", "time": utc_now()}
 
     @app.get("/api/status", response_class=JSONResponse)
     def status():

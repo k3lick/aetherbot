@@ -20,15 +20,11 @@ import sys
 
 from .config import TradingModeError, load_config
 from .engine.strategy.resolver import create_strategy, load_strategy
+from .hardening import load_dotenv, redact, risk_scan, setup_logging, utc_now, write_json_summary
 
 
 def _setup_logging(cfg) -> None:
-    os.makedirs(os.path.dirname(cfg.logging.file) or ".", exist_ok=True)
-    logging.basicConfig(
-        level=getattr(logging, cfg.logging.level.upper(), logging.INFO),
-        format="%(asctime)s %(levelname)-7s %(name)s: %(message)s",
-        handlers=[logging.StreamHandler(),
-                  logging.FileHandler(cfg.logging.file)])
+    setup_logging(cfg.logging.level, cfg.logging.file)
 
 
 def cmd_start(args) -> int:
@@ -118,9 +114,53 @@ def cmd_web(args) -> int:
                 port=cfg.webui.port)
 
 
+def cmd_status(args) -> int:
+    cfg = load_config(args.config)
+    from .persistence.models import make_session, Trade
+    status = {
+        "bot_name": cfg.bot_name,
+        "mode": "dry_run" if cfg.mode.dry_run else "live",
+        "exchange": cfg.exchange.name,
+        "pairs": cfg.tradeable_pairs(),
+        "db_url": cfg.persistence.db_url,
+        "webui": {"enabled": cfg.webui.enabled, "host": cfg.webui.host, "port": cfg.webui.port},
+        "time": utc_now(),
+    }
+    try:
+        session = make_session(cfg.persistence.db_url)
+        open_count = session.query(Trade).filter(Trade.is_open.is_(True)).count()
+        closed_count = session.query(Trade).filter(Trade.is_open.is_(False)).count()
+        status["trades"] = {"open": open_count, "closed": closed_count}
+    except Exception as exc:
+        status["trades_error"] = redact(exc)
+    print(json_dumps(status))
+    if args.json_out:
+        write_json_summary(args.json_out, status)
+        print("summary:", args.json_out)
+    return 0
+
+
+def cmd_risk_scan(args) -> int:
+    from pathlib import Path
+    root = Path(args.path)
+    files = [p for p in root.rglob('*.py') if '.git' not in p.parts]
+    findings = risk_scan(files)
+    payload = {"scanned": len(files), "findings": findings, "time": utc_now()}
+    print(json_dumps(payload))
+    if args.json_out:
+        write_json_summary(args.json_out, payload)
+    return 1 if findings and args.fail_on_findings else 0
+
+
+def json_dumps(obj) -> str:
+    import json
+    return json.dumps(obj, indent=2, ensure_ascii=False)
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="aetherbot",
                                 description=__doc__.splitlines()[0])
+    p.add_argument('--dotenv', default='.env', help='load env vars from this file if present (never overrides real env vars)')
     sub = p.add_subparsers(dest="cmd", required=True)
 
     s = sub.add_parser("start", help="run the bot")
@@ -154,8 +194,27 @@ def main(argv=None) -> int:
     w.add_argument("--config", default="config/config.example.yaml")
     w.set_defaults(fn=cmd_web)
 
+    st = sub.add_parser("status", help="print machine-readable bot/db status")
+    st.add_argument("--config", default="config/config.example.yaml")
+    st.add_argument("--json-out", default="")
+    st.set_defaults(fn=cmd_status)
+
+    rs = sub.add_parser("risk-scan", help="flag risky code patterns (report only)")
+    rs.add_argument("--path", default=".")
+    rs.add_argument("--json-out", default="")
+    rs.add_argument("--fail-on-findings", action="store_true")
+    rs.set_defaults(fn=cmd_risk_scan)
+
     args = p.parse_args(argv)
-    return args.fn(args)
+    load_dotenv(args.dotenv)
+    try:
+        return args.fn(args)
+    except KeyboardInterrupt:
+        return 130
+    except Exception as exc:
+        logging.getLogger("aetherbot").error("command failed: %s", redact(exc))
+        print(f"Error: {redact(exc)}")
+        return 1
 
 
 if __name__ == "__main__":
